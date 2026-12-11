@@ -1,0 +1,367 @@
+name: Build Phone iOS-style APK
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - ".github/workflows/build-android-dialer.yml"
+      - "README.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create Android project
+        shell: bash
+        run: |
+          mkdir -p app/src/main/java/com/example/iphonestyledialer
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "PhoneIOSStyle"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.9.1" apply false
+              id("org.jetbrains.kotlin.android") version "2.1.10" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.iphonestyledialer"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.example.iphonestyledialer"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-feature android:name="android.hardware.telephony" android:required="false" />
+              <uses-permission android:name="android.permission.CALL_PHONE" />
+              <application
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
+                  android:label="Phone iOS Style"
+                  android:allowBackup="false"
+                  android:supportsRtl="true">
+                  <activity android:name=".CallScreenActivity" android:exported="false" />
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.DIAL" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:scheme="tel" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".PhoneInCallService"
+                      android:permission="android.permission.BIND_INCALL_SERVICE"
+                      android:exported="true">
+                      <meta-data android:name="android.telecom.IN_CALL_SERVICE_UI" android:value="true" />
+                      <intent-filter>
+                          <action android:name="android.telecom.InCallService" />
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/iphonestyledialer/MainActivity.kt <<'EOF'
+          package com.example.iphonestyledialer
+
+          import android.Manifest
+          import android.app.Activity
+          import android.app.role.RoleManager
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+
+          class MainActivity : Activity() {
+              private lateinit var number: TextView
+              private var digits = ""
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  digits = intent?.data?.schemeSpecificPart.orEmpty()
+                  window.statusBarColor = Color.rgb(245, 246, 250)
+                  window.navigationBarColor = Color.rgb(245, 246, 250)
+                  window.decorView.systemUiVisibility =
+                      View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                  buildUi()
+                  requestDialerRole()
+              }
+
+              private fun buildUi() {
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(22, 30, 22, 18)
+                      setBackgroundColor(Color.rgb(245, 246, 250))
+                  }
+                  root.addView(TextView(this).apply {
+                      text = "Telefono"
+                      textSize = 32f
+                      setTextColor(Color.rgb(20, 22, 28))
+                      typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                  })
+                  root.addView(TextView(this).apply {
+                      text = "Preferiti       Recenti       Contatti       Tastierino"
+                      textSize = 14f
+                      setTextColor(Color.rgb(105, 110, 122))
+                      setPadding(0, 20, 0, 14)
+                  })
+                  number = TextView(this).apply {
+                      text = digits
+                      textSize = 30f
+                      gravity = Gravity.CENTER
+                      setTextColor(Color.rgb(25, 28, 35))
+                      minHeight = 62
+                  }
+                  root.addView(number)
+                  listOf(listOf("1","2","3"), listOf("4","5","6"),
+                      listOf("7","8","9"), listOf("*","0","#")).forEach { row ->
+                      val line = LinearLayout(this).apply { gravity = Gravity.CENTER }
+                      row.forEach { key ->
+                          val button = Button(this).apply {
+                              text = key
+                              textSize = 24f
+                              isAllCaps = false
+                              setTextColor(Color.rgb(25, 28, 35))
+                              background = rounded(Color.WHITE)
+                              setOnClickListener { digits += key; number.text = digits }
+                          }
+                          line.addView(button, LinearLayout.LayoutParams(0, 66, 1f).apply {
+                              setMargins(6, 5, 6, 5)
+                          })
+                      }
+                      root.addView(line)
+                  }
+                  val actions = LinearLayout(this).apply { gravity = Gravity.CENTER }
+                  val call = Button(this).apply {
+                      text = "Chiama"
+                      isAllCaps = false
+                      setTextColor(Color.WHITE)
+                      background = rounded(Color.rgb(48, 190, 105))
+                      setOnClickListener { placeCall() }
+                  }
+                  val erase = Button(this).apply {
+                      text = "⌫"
+                      isAllCaps = false
+                      setOnClickListener {
+                          if (digits.isNotEmpty()) digits = digits.dropLast(1)
+                          number.text = digits
+                      }
+                  }
+                  actions.addView(call, LinearLayout.LayoutParams(0, 58, 2f))
+                  actions.addView(erase, LinearLayout.LayoutParams(0, 58, 1f))
+                  root.addView(actions)
+                  setContentView(root)
+              }
+
+              private fun rounded(color: Int) = GradientDrawable().apply {
+                  setColor(color)
+                  cornerRadius = 100f
+              }
+
+              private fun requestDialerRole() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                      val manager = getSystemService(RoleManager::class.java)
+                      if (manager.isRoleAvailable(RoleManager.ROLE_DIALER) &&
+                          !manager.isRoleHeld(RoleManager.ROLE_DIALER)) {
+                          startActivityForResult(
+                              manager.createRequestRoleIntent(RoleManager.ROLE_DIALER), 12
+                          )
+                      }
+                  }
+              }
+
+              private fun placeCall() {
+                  if (digits.isBlank()) {
+                      Toast.makeText(this, "Inserisci un numero", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  if (checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(arrayOf(Manifest.permission.CALL_PHONE), 41)
+                      return
+                  }
+                  startActivity(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", digits, null)))
+              }
+
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  digits = intent.data?.schemeSpecificPart.orEmpty()
+                  if (::number.isInitialized) number.text = digits
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/iphonestyledialer/PhoneInCallService.kt <<'EOF'
+          package com.example.iphonestyledialer
+
+          import android.content.Intent
+          import android.telecom.Call
+          import android.telecom.InCallService
+
+          class PhoneInCallService : InCallService() {
+              override fun onCallAdded(call: Call) {
+                  super.onCallAdded(call)
+                  ActiveCall.call = call
+                  startActivity(Intent(this, CallScreenActivity::class.java).apply {
+                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                  })
+              }
+              override fun onCallRemoved(call: Call) {
+                  if (ActiveCall.call == call) ActiveCall.call = null
+                  super.onCallRemoved(call)
+              }
+          }
+
+          object ActiveCall {
+              @Volatile var call: Call? = null
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/iphonestyledialer/CallScreenActivity.kt <<'EOF'
+          package com.example.iphonestyledialer
+
+          import android.app.Activity
+          import android.os.Bundle
+          import android.graphics.Color
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.telecom.Call
+          import android.telecom.VideoProfile
+
+          class CallScreenActivity : Activity() {
+              private var callback: Call.Callback? = null
+              private lateinit var status: TextView
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.statusBarColor = Color.rgb(12, 18, 32)
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setPadding(28, 40, 28, 40)
+                      setBackgroundColor(Color.rgb(12, 18, 32))
+                  }
+                  root.addView(TextView(this).apply {
+                      text = "Chiamata"
+                      textSize = 30f
+                      setTextColor(Color.WHITE)
+                  })
+                  status = TextView(this).apply {
+                      textSize = 17f
+                      setTextColor(Color.LTGRAY)
+                      setPadding(0, 18, 0, 40)
+                  }
+                  root.addView(status)
+                  val active = ActiveCall.call
+                  root.addView(Button(this).apply {
+                      text = "Rispondi"
+                      setOnClickListener { active?.answer(VideoProfile.STATE_AUDIO_ONLY); updateState() }
+                  })
+                  root.addView(Button(this).apply {
+                      text = "Termina chiamata"
+                      setOnClickListener { ActiveCall.call?.disconnect(); finish() }
+                  })
+                  setContentView(root)
+                  callback = object : Call.Callback() {
+                      override fun onStateChanged(call: Call, state: Int) {
+                          runOnUiThread { updateState() }
+                      }
+                  }
+                  active?.registerCallback(callback!!)
+                  updateState()
+              }
+
+              private fun updateState() {
+                  status.text = when (ActiveCall.call?.state) {
+                      Call.STATE_RINGING -> "Chiamata in arrivo"
+                      Call.STATE_DIALING -> "Chiamata in uscita…"
+                      Call.STATE_ACTIVE -> "In chiamata"
+                      Call.STATE_HOLDING -> "In attesa"
+                      Call.STATE_DISCONNECTED -> "Chiamata terminata"
+                      else -> "Chiamata"
+                  }
+              }
+
+              override fun onDestroy() {
+                  callback?.let { ActiveCall.call?.unregisterCallback(it) }
+                  super.onDestroy()
+              }
+          }
+          EOF
+
+          cat > README.md <<'EOF'
+          # Phone iOS-style Android Dialer
+          Starter app with a rounded iOS-inspired dial pad and basic Android call integration.
+          The user must approve Android's default dialer role prompt. This is an independent project,
+          not affiliated with Apple. It is an initial implementation and must be tested on real devices.
+          EOF
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build debug APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Phone-iOS-style-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
